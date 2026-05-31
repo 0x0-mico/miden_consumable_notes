@@ -9,8 +9,7 @@
   },
   "dependencies": {
     "@miden-sdk/miden-sdk": "0.14.10",
-    "@miden-sdk/miden-wallet-adapter-base": "0.14.3",
-    "@miden-sdk/miden-wallet-adapter-react": "0.14.3",
+    "@miden-sdk/miden-wallet-adapter": "0.14.3",
     "@miden-sdk/react": "0.14.10",
     "react": "^19.2.1",
     "react-dom": "^19.2.1"

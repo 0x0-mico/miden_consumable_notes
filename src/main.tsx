@@ -20,295 +20,203 @@ import {
 import {
   ConsumeTransaction,
   CustomTransaction,
+  MidenWalletAdapter,
+  MidenWalletName,
+  PrivateDataPermission,
+  Transaction,
   TransactionType,
+  useWallet,
   WalletAdapterNetwork,
-} from '@miden-sdk/miden-wallet-adapter-base';
-import {
-  MidenFiSignerProvider,
-  useMidenFiWallet,
-} from '@miden-sdk/miden-wallet-adapter-react';
-import {
-  MidenProvider,
-  useMiden,
-  useSigner,
-  useSyncControl,
-  useSyncState,
-} from '@miden-sdk/react';
-import { useState } from 'react';
+  WalletModalProvider,
+  WalletMultiButton,
+  WalletProvider,
+} from '@miden-sdk/miden-wallet-adapter';
+import '@miden-sdk/miden-wallet-adapter/styles.css';
+import { MidenProvider, useMiden } from '@miden-sdk/react';
+import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
-const POOL_ADDRESS = 'mtst1azplz9r5fyw36grz8s92cenuns80075k';
-const poolAccountId = AccountId.fromBech32(POOL_ADDRESS);
-
-function walletBech32(accountId: AccountId) {
-  return accountId
-    .toBech32(NetworkId.testnet(), AccountInterface.BasicWallet)
-    .split('_')[0];
-}
+const midenWalletAdapters = [new MidenWalletAdapter({ appName: 'position-consume' })];
+const poolAccountId = AccountId.fromBech32('mtst1azplz9r5fyw36grz8s92cenuns80075k');
 
 function App() {
-  const signer = useSigner();
   const { client, isReady } = useMiden();
-  const { address, requestTransaction, requestAssets, requestConsume } = useMidenFiWallet();
-  const { sync } = useSyncState();
-  const { pauseSync, resumeSync } = useSyncControl();
-  const [note, setNote] = useState<Note | null>(null);
-  const [msg, setMsg] = useState('');
+  const { connected, address, select, requestTransaction, requestAssets, requestConsume } = useWallet();
+  const [positionNote, setPositionNote] = useState<Note | null>(null);
+  const [message, setMessage] = useState('');
 
-  const wallet = address ? Address.fromBech32(address).accountId() : null;
-  const connected = !!signer?.isConnected && !!address;
-  const noteRoot = note ? note.script().root().toHex() : null;
+  useEffect(() => {
+    select(MidenWalletName);
+  }, [select]);
 
-  // Open: tx runs on the wallet account. Note tag/metadata target the pool,
-  // but CustomTransaction recipient must stay the signer — otherwise MidenFi
-  // treats the note as wallet-consumable after sync (beneficiary = wallet).
-  async function submitOpenPosition(
-    req: ReturnType<TransactionRequestBuilder['build']>,
-  ) {
-    if (!wallet || !requestTransaction) return;
-    const senderBech32 = walletBech32(wallet);
-    pauseSync();
-    try {
-      await sync();
-      await requestTransaction({
-        type: TransactionType.Custom,
-        payload: new CustomTransaction(senderBech32, senderBech32, req),
-      });
-    } finally {
-      resumeSync();
+  async function positionConsumeMain(step: 'open' | 'reclaim') {
+    if (!client || !isReady || !connected || !address || !requestTransaction) {
+      setMessage('connect wallet first');
+      return;
     }
-  }
-
-  // Reclaim: explicit importNotes — do not rely on wallet note discovery.
-  async function submitReclaim(
-    note: Note,
-  ) {
-    if (!wallet || !requestTransaction) return;
-    pauseSync();
+    const walletAccountId = Address.fromBech32(address).accountId();
     try {
-      let asset = note.assets().fungibleAssets()[0];
-      await sync();
-      await requestConsume?.({
-        faucetId: asset.faucetId().toString(),
-        noteId: note.id().toString(),
-        noteType: "public",
-        amount: Number(asset.amount()),
-        noteBytes: note.serialize().toString()
-      })
-      // await requestTransaction({
-      //   type: TransactionType.Consume,
-      //   payload: new ConsumeTransaction(asset.faucetId().toString(), note.id().toString(), "public", Number(asset.amount()), note.serialize())
-      // })
-      await sync();
-    } finally {
-      resumeSync();
+      setMessage('');
+      if (step === 'open') {
+        if (!requestAssets) return;
+        const walletAssets = await requestAssets();
+        const firstWalletAsset = walletAssets[0];
+        if (!firstWalletAsset) {
+          setMessage('wallet has no assets');
+          return;
+        }
+        const fungibleFaucetId = AccountId.fromBech32(firstWalletAsset.faucetId);
+        const fungibleAmount = BigInt(firstWalletAsset.amount) / BigInt(10);
+        const positionNoteBuilt = await buildPositionNote(
+          client,
+          poolAccountId,
+          walletAccountId,
+          fungibleFaucetId,
+          fungibleAmount,
+        );
+        const openPositionRequest = new TransactionRequestBuilder()
+          .withOwnOutputNotes(new NoteArray([positionNoteBuilt]))
+          .build();
+        await requestTransaction(
+          new Transaction(
+            TransactionType.Custom,
+            new CustomTransaction(address, address, openPositionRequest),
+          ),
+        );
+        setPositionNote(positionNoteBuilt);
+        setMessage(`opened ${positionNoteBuilt.id()} → pool`);
+        return;
+      }
+      if (!positionNote) {
+        setMessage('open position first');
+        return;
+      }
+      const positionAsset = positionNote.assets().fungibleAssets()[0];
+      if (!positionAsset) {
+        setMessage('position note has no fungible asset');
+        return;
+      }
+      await requestConsume?.(
+          new ConsumeTransaction(
+            positionAsset.faucetId().toString(),
+            positionNote.id().toString(),
+            'public',
+            Number(positionAsset.amount()),
+            positionNote.serialize(),
+        ),
+      );
+
+      // await requestTransaction(
+      //   new Transaction(
+      //     TransactionType.Consume,
+      //     new ConsumeTransaction(
+      //       positionAsset.faucetId().toString(),
+      //       positionNote.id().toString(),
+      //       'public',
+      //       Number(positionAsset.amount()),
+      //       positionNote.serialize(),
+      //     ),
+      //   ),
+      // );
+      setMessage(`reclaimed ${positionNote.id()}`);
+      setPositionNote(null);
+    } catch (error) {
+      setMessage(String(error));
     }
   }
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: '#111',
-        color: '#eee',
-        padding: 16,
-        overflow: 'auto',
-      }}
-    >
-      <p>POSITION note repro — open with wallet asset, reclaim like ZoroSwap</p>
-      <p>pool (note tag): {POOL_ADDRESS}</p>
-      <p style={{ opacity: 0.7, fontSize: 14 }}>
-        After open the note should sit on-chain for the pool. Reclaim below is
-        manual only (importNotes), not wallet auto-consume.
-      </p>
-
-      <p>
-        <strong>1. connect</strong> — MidenFi wallet = beneficiary
-      </p>
-      {connected
-        ? <p>wallet: {address}</p>
-        : <button type='button' onClick={() => signer?.connect()}>connect</button>}
-
-      <p>
-        <strong>2. position</strong> — first asset → POSITION.masm → note to pool
-      </p>
-      <button
-        type='button'
-        disabled={!connected || !isReady || !client}
-        onClick={async () => {
-          try {
-            setMsg('');
-            const a = (await requestAssets!())[0];
-            if (!a || !client || !wallet) {
-              setMsg('no assets in wallet');
-              return;
-            }
-            const n = await buildPositionNote(
-              client,
-              poolAccountId,
-              wallet,
-              Address.fromBech32(a.faucetId).accountId(),
-              BigInt(a.amount) / BigInt(10),
-            );
-            await submitOpenPosition(
-              new TransactionRequestBuilder().withOwnOutputNotes(new NoteArray([n]))
-                .build(),
-            );
-            setNote(n);
-            setMsg(
-              `opened POSITION ${n.id()} with ${a.amount} of ${a.faucetId} → pool`,
-            );
-          } catch (e) {
-            setMsg(String(e));
-          }
-        }}
-      >
+    <div style={{ position: 'fixed', inset: 0, background: '#111', color: '#eee', padding: 16 }}>
+      <p>POSITION repro — pool {poolAccountId.toString()}</p>
+      <WalletMultiButton />
+      {connected && address && <p>wallet: {address}</p>}
+      <button type='button' disabled={!connected || !isReady} onClick={() => positionConsumeMain('open')}>
         open position
       </button>
-
-      <p>
-        <strong>3. consume</strong> — CustomTransaction + importNotes
-      </p>
-      {note && (
-        <>
-          <p>note id: {note.id().toString()}</p>
-          <p>note root: {noteRoot}</p>
-        </>
-      )}
-      <button
-        type='button'
-        disabled={!note}
-        onClick={async () => {
-          if (!note) return;
-          try {
-            setMsg('');
-            await submitReclaim(
-              note,
-            );
-            setMsg(`reclaimed ${note.id()}`);
-            setNote(null);
-          } catch (e) {
-            setMsg(String(e));
-          }
-        }}
-      >
-        reclaim position
+      <button type='button' disabled={!positionNote || !connected} onClick={() => positionConsumeMain('reclaim')}>
+        reclaim (ConsumeTransaction)
       </button>
-
-      {msg && <p>{msg}</p>}
+      {positionNote && <p>note: {positionNote.id().toString()}</p>}
+      {positionNote && <p>script root: {positionNote.script().root().toHex()}</p>}
+      {message && <p>{message}</p>}
     </div>
   );
 }
 
 createRoot(document.getElementById('root')!).render(
-  <MidenFiSignerProvider appName='clean-miden-fe' network={WalletAdapterNetwork.Testnet}>
-    <MidenProvider config={{ rpcUrl: 'testnet', autoSyncInterval: 0 }}>
-      <App />
-    </MidenProvider>
-  </MidenFiSignerProvider>,
+  <WalletProvider
+    wallets={midenWalletAdapters}
+    network={WalletAdapterNetwork.Testnet}
+    privateDataPermission={PrivateDataPermission.UponRequest}
+    autoConnect
+  >
+    <WalletModalProvider>
+      <MidenProvider config={{ rpcUrl: 'testnet', prover: 'local', autoSyncInterval: 0 }}>
+        <App />
+      </MidenProvider>
+    </WalletModalProvider>
+  </WalletProvider>,
 );
 
-type ZoroWebClient = {
-  waitForIdle(): Promise<void>;
-  _serializeWasmCall<T>(fn: () => Promise<T> | T): Promise<T>;
-  createCodeBuilder(): {
-    linkModule(namespace: string, code: string): void;
-    compileNoteScript(code: string): unknown;
-  };
-};
-
-function generateRandomSerialNumber() {
-  return Word.newFromFelts(
-    [0, 1, 2, 3].map(
-      () => new Felt(BigInt(Math.floor(Math.random() * 0x1_0000_0000))),
-    ),
-  );
-}
-
-function buildZoroNoteStorage({
-  beneficiary,
-  deadline,
-  p2idTag,
-  metadata2,
-}: {
-  beneficiary: AccountId;
-  deadline: number;
-  p2idTag: number;
-  metadata2: bigint;
-}) {
-  return new NoteStorage(
-    new FeltArray([
-      new Felt(0n),
-      new Felt(0n),
-      new Felt(0n),
-      new Felt(0n),
-      new Felt(BigInt(deadline)),
-      new Felt(BigInt(p2idTag)),
-      new Felt(metadata2),
-      new Felt(0n),
-      beneficiary.suffix(),
-      beneficiary.prefix(),
-      new Felt(0n),
-      new Felt(0n),
-    ]),
-  );
-}
-
-async function compileZoroNoteScript(
-  client: ZoroWebClient,
-  masmCode: string,
-  libraries: Array<{ namespace: string; code: string }>,
-) {
-  const coreLibraries = [
-    { namespace: 'zoro_miden::lib::math', code: MASM_MATH },
-    { namespace: 'zoro_miden::lib::storage_utils', code: MASM_STORAGE_UTILS },
-    { namespace: 'zoro_miden::lib::asset_utils', code: MASM_ASSET_UTILS },
-    { namespace: 'zoro_miden::lib::output_note_utils', code: MASM_OUTPUT_NOTE_UTILS },
-    { namespace: 'zoro_miden::note::common', code: MASM_COMMON },
-    { namespace: 'zoroswap::zoropool', code: MASM_ZOROPOOL },
-  ];
-
-  await client.waitForIdle();
-  return client._serializeWasmCall(() => {
-    const builder = client.createCodeBuilder();
-    for (const lib of [...coreLibraries, ...libraries]) {
-      builder.linkModule(lib.namespace, lib.code);
-    }
-    return builder.compileNoteScript(masmCode);
-  });
-}
-
+/** Only helper: compile POSITION masm + assemble note. */
 async function buildPositionNote(
   client: NonNullable<ReturnType<typeof useMiden>['client']>,
   poolAccountId: AccountId,
-  userAccountId: AccountId,
-  faucetId: AccountId,
-  amount: bigint,
+  walletAccountId: AccountId,
+  fungibleFaucetId: AccountId,
+  fungibleAmount: bigint,
 ) {
-  const webClient = client as unknown as ZoroWebClient;
-  const script = await compileZoroNoteScript(webClient, MASM_POSITION, [
-    { namespace: 'zoro_miden::note::respawn', code: MASM_RESPAWN },
-    { namespace: 'zoro_miden::note::reclaim', code: MASM_RECLAIM },
-  ]);
-
-  const noteAssets = new NoteAssets([new FungibleAsset(faucetId, amount)]);
-  const noteTag = NoteTag.withAccountTarget(poolAccountId);
-  const metadata = new NoteMetadata(userAccountId, NoteType.Public, noteTag);
-
-  const deadline = Date.now() + 999_999_999_999;
-  const p2idTag = NoteTag.withAccountTarget(userAccountId).asU32();
-  const inputs = buildZoroNoteStorage({
-    beneficiary: userAccountId,
-    deadline,
-    p2idTag,
-    metadata2: BigInt(0),
+  const webClient = client as unknown as {
+    waitForIdle(): Promise<void>;
+    _serializeWasmCall<T>(fn: () => Promise<T> | T): Promise<T>;
+    createCodeBuilder(): {
+      linkModule(namespace: string, code: string): void;
+      compileNoteScript(code: string): unknown;
+    };
+  };
+  await webClient.waitForIdle();
+  const positionScript = await webClient._serializeWasmCall(() => {
+    const codeBuilder = webClient.createCodeBuilder();
+    for (const library of [
+      { namespace: 'zoro_miden::lib::math', code: MASM_MATH },
+      { namespace: 'zoro_miden::lib::storage_utils', code: MASM_STORAGE_UTILS },
+      { namespace: 'zoro_miden::lib::asset_utils', code: MASM_ASSET_UTILS },
+      { namespace: 'zoro_miden::lib::output_note_utils', code: MASM_OUTPUT_NOTE_UTILS },
+      { namespace: 'zoro_miden::note::common', code: MASM_COMMON },
+      { namespace: 'zoroswap::zoropool', code: MASM_ZOROPOOL },
+      { namespace: 'zoro_miden::note::respawn', code: MASM_RESPAWN },
+      { namespace: 'zoro_miden::note::reclaim', code: MASM_RECLAIM },
+    ]) {
+      codeBuilder.linkModule(library.namespace, library.code);
+    }
+    return codeBuilder.compileNoteScript(MASM_POSITION);
   });
-
+  const positionDeadline = Date.now() + 999_999_999_999;
+  const payToIdTag = NoteTag.withAccountTarget(walletAccountId).asU32();
   return new Note(
-    noteAssets,
-    metadata,
-    new NoteRecipient(generateRandomSerialNumber(), script as never, inputs),
+    new NoteAssets([new FungibleAsset(fungibleFaucetId, fungibleAmount)]),
+    new NoteMetadata(
+      walletAccountId,
+      NoteType.Public,
+      NoteTag.withAccountTarget(poolAccountId),
+    ),
+    new NoteRecipient(
+      Word.newFromFelts([0, 1, 2, 3].map(
+        () => new Felt(BigInt(Math.floor(Math.random() * 0x1_0000_0000))),
+      )),
+      positionScript as never,
+      new NoteStorage(
+        new FeltArray([
+          new Felt(0n), new Felt(0n), new Felt(0n), new Felt(0n),
+          new Felt(BigInt(positionDeadline)),
+          new Felt(BigInt(payToIdTag)),
+          new Felt(0n), new Felt(0n),
+          walletAccountId.suffix(),
+          walletAccountId.prefix(),
+          new Felt(0n), new Felt(0n),
+        ]),
+      ),
+    ),
   );
 }
 
