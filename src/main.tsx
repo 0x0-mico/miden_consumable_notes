@@ -7,8 +7,6 @@ import {
   FungibleAsset,
   NetworkId,
   Note,
-  NoteAndArgs,
-  NoteAndArgsArray,
   NoteArray,
   NoteAssets,
   NoteMetadata,
@@ -20,6 +18,7 @@ import {
   Word,
 } from '@miden-sdk/miden-sdk';
 import {
+  ConsumeTransaction,
   CustomTransaction,
   TransactionType,
   WalletAdapterNetwork,
@@ -50,7 +49,7 @@ function walletBech32(accountId: AccountId) {
 function App() {
   const signer = useSigner();
   const { client, isReady } = useMiden();
-  const { address, requestTransaction, requestAssets } = useMidenFiWallet();
+  const { address, requestTransaction, requestAssets, requestConsume } = useMidenFiWallet();
   const { sync } = useSyncState();
   const { pauseSync, resumeSync } = useSyncControl();
   const [note, setNote] = useState<Note | null>(null);
@@ -82,24 +81,24 @@ function App() {
 
   // Reclaim: explicit importNotes — do not rely on wallet note discovery.
   async function submitReclaim(
-    req: ReturnType<TransactionRequestBuilder['build']>,
-    importNotes: Uint8Array[],
+    note: Note,
   ) {
     if (!wallet || !requestTransaction) return;
-    const senderBech32 = walletBech32(wallet);
     pauseSync();
     try {
+      let asset = note.assets().fungibleAssets()[0];
       await sync();
-      await requestTransaction({
-        type: TransactionType.Custom,
-        payload: new CustomTransaction(
-          senderBech32,
-          senderBech32,
-          req,
-          [],
-          importNotes,
-        ),
-      });
+      await requestConsume?.({
+        faucetId: asset.faucetId().toString(),
+        noteId: note.id().toString(),
+        noteType: "public",
+        amount: Number(asset.amount()),
+        noteBytes: note.serialize().toString()
+      })
+      // await requestTransaction({
+      //   type: TransactionType.Consume,
+      //   payload: new ConsumeTransaction(asset.faucetId().toString(), note.id().toString(), "public", Number(asset.amount()), note.serialize())
+      // })
       await sync();
     } finally {
       resumeSync();
@@ -150,7 +149,7 @@ function App() {
               poolAccountId,
               wallet,
               Address.fromBech32(a.faucetId).accountId(),
-              BigInt(a.amount),
+              BigInt(a.amount) / BigInt(10),
             );
             await submitOpenPosition(
               new TransactionRequestBuilder().withOwnOutputNotes(new NoteArray([n]))
@@ -185,10 +184,7 @@ function App() {
           try {
             setMsg('');
             await submitReclaim(
-              new TransactionRequestBuilder()
-                .withInputNotes(new NoteAndArgsArray([new NoteAndArgs(note, null)]))
-                .build(),
-              [note.serialize()],
+              note,
             );
             setMsg(`reclaimed ${note.id()}`);
             setNote(null);
