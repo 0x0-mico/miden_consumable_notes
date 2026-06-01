@@ -1,11 +1,9 @@
 import {
   AccountId,
-  AccountInterface,
   Address,
   Felt,
   FeltArray,
   FungibleAsset,
-  NetworkId,
   Note,
   NoteArray,
   NoteAssets,
@@ -96,28 +94,28 @@ function App() {
         setMessage('position note has no fungible asset');
         return;
       }
-      await requestConsume?.(
-          new ConsumeTransaction(
-            positionAsset.faucetId().toString(),
-            positionNote.id().toString(),
-            'public',
-            Number(positionAsset.amount()),
-            positionNote.serialize(),
-        ),
-      );
-
-      // await requestTransaction(
-      //   new Transaction(
-      //     TransactionType.Consume,
+      // await requestConsume?.(
       //     new ConsumeTransaction(
       //       positionAsset.faucetId().toString(),
       //       positionNote.id().toString(),
       //       'public',
       //       Number(positionAsset.amount()),
       //       positionNote.serialize(),
-      //     ),
       //   ),
       // );
+
+      await requestTransaction(
+        new Transaction(
+          TransactionType.Consume,
+          new ConsumeTransaction(
+            positionAsset.faucetId().toString(),
+            positionNote.id().toString(),
+            'public',
+            Number(positionAsset.amount()),
+            positionNote.serialize(),
+          ),
+        ),
+      );
       setMessage(`reclaimed ${positionNote.id()}`);
       setPositionNote(null);
     } catch (error) {
