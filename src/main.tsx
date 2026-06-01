@@ -196,7 +196,7 @@ async function buildPositionNote(
   return new Note(
     new NoteAssets([new FungibleAsset(fungibleFaucetId, fungibleAmount)]),
     new NoteMetadata(
-      walletAccountId,
+      poolAccountId,
       NoteType.Public,
       NoteTag.withAccountTarget(poolAccountId),
     ),
